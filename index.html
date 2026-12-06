@@ -102,6 +102,8 @@
   <button id="manualBtn">⌨︎ Wpisz kod</button>
 </div>
 
+<div id="debug" style="display:none;margin:0 12px 10px;padding:10px 12px;border-radius:12px;background:var(--panel);border:1px dashed var(--line);font:12px ui-monospace,Menlo,monospace;color:var(--mute);word-break:break-all"></div>
+
 <div id="history"><div class="empty">Brak skanów</div></div>
 
 <input id="wedge" type="text" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -119,6 +121,10 @@
     <div class="opt">
       <div>Ostrzegaj o powtórce<small>Pomarańczowy, gdy kod był już skanowany</small></div>
       <input type="checkbox" id="dupes">
+    </div>
+    <div class="opt">
+      <div>Tryb diagnostyczny<small>Pokazuje dokładnie, co wysłał skaner</small></div>
+      <input type="checkbox" id="debugOpt">
     </div>
     <div class="opt">
       <div>Dźwięk i wibracja</div>
@@ -149,7 +155,7 @@
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
-  const cfg = Object.assign({ mode: 'any', dupes: true, sound: true, allowed: '' }, load('qr_cfg', {}));
+  const cfg = Object.assign({ mode: 'any', dupes: true, sound: true, allowed: '', debug: false }, load('qr_cfg', {}));
   let history = load('qr_history', []);
 
   // ---------- wynik skanu ----------
@@ -254,47 +260,58 @@
 
   // ---------- skaner w obudowie (emulacja klawiatury) ----------
   // Większość obudów ze skanerem "wpisuje" kod jak klawiatura i kończy Enterem.
-  let buf = '', lastKey = 0;
+  // Kod kończy się Enterem/Tabem ALBO krótką przerwą (część skanerów przy kodach
+  // kreskowych nie wysyła Entera) – dlatego jest też zatwierdzanie po czasie.
+  let buf = '', lastKey = 0, idleT = null, raw = [];
+  const IDLE_MS = 180;
   function keepFocus() {
     if ($('settings').classList.contains('open')) return;
     if (document.activeElement !== wedge) wedge.focus({ preventScroll: true });
   }
+  function flush(reason) {
+    clearTimeout(idleT);
+    const val = (buf || wedge.value).replace(/[\x00-\x1f\x7f]/g, '');
+    if (cfg.debug && (buf || wedge.value || raw.length)) debugShow(reason, raw);
+    buf = ''; wedge.value = ''; raw = [];
+    if (val.length >= 2) handleCode(val);
+  }
   document.addEventListener('keydown', e => {
     if ($('settings').classList.contains('open')) return;
     const now = Date.now();
-    if (now - lastKey > 300) buf = '';   // przerwa = nowy kod
+    if (now - lastKey > 600 && buf) flush('przerwa');
     lastKey = now;
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault();
-      const val = buf || wedge.value;
-      if (val) handleCode(val);
-      buf = ''; wedge.value = '';
-      return;
+    raw.push(e.key);
+    if (e.key === 'Enter' || e.key === 'Tab' || e.key === 'NumpadEnter') {
+      e.preventDefault(); flush('Enter/Tab'); return;
     }
     if (e.key && e.key.length === 1) buf += e.key;
+    clearTimeout(idleT);
+    idleT = setTimeout(() => flush('bez Entera'), IDLE_MS);
   });
-  // niektóre skanery wysyłają tekst przez "input" bez keydown (Android)
+  // niektóre skanery (Android) wysyłają tekst tylko przez "input", bez sensownego keydown
   wedge.addEventListener('input', () => {
-    const v = wedge.value;
-    if (/[\r\n]/.test(v)) { handleCode(v); wedge.value = ''; buf = ''; return; }
-    clearTimeout(wedge._t);
-    wedge._t = setTimeout(() => {
-      if (wedge.value && !buf) { handleCode(wedge.value); }
-      wedge.value = '';
-    }, 250);
+    if (/[\r\n]/.test(wedge.value)) { flush('Enter w tekście'); return; }
+    if (!buf) { clearTimeout(idleT); idleT = setTimeout(() => flush('input'), IDLE_MS); }
   });
+  function debugShow(reason, keys) {
+    const el = $('debug'); el.style.display = 'block';
+    el.textContent = `Ostatni odczyt (${reason}): ` + keys.map(k => k.length === 1 ? k : `[${k}]`).join('');
+  }
   document.addEventListener('click', e => { if (!e.target.closest('#settings')) setTimeout(keepFocus, 0); });
   window.addEventListener('focus', keepFocus);
   setInterval(keepFocus, 1500);
   keepFocus();
 
   // ---------- aparat ----------
-  let camOn = false, stream = null, detector = null, zx = null, lastCam = { code: '', t: 0 };
+  let camOn = false, stream = null, detector = null, zx = null, rot = false, lastCam = { code: '', t: 0 };
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
 
   async function startCam() {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+        facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      const tr = stream.getVideoTracks()[0];
+      try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
     } catch (err) {
       alert('Brak dostępu do aparatu: ' + err.message);
       return;
@@ -331,9 +348,18 @@
           const r = await detector.detect(video);
           if (r.length) { found = r[0].rawValue; fmt = fmtName(r[0].format); }
         } else if (zx) {
-          const w = video.videoWidth, h = video.videoHeight, s = Math.min(1, 800 / w);
-          canvas.width = w * s; canvas.height = h * s;
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          // kody kreskowe potrzebują rozdzielczości; co druga klatka obrócona o 90°
+          // (bilet trzymany pionowo)
+          const w = video.videoWidth, h = video.videoHeight, s = Math.min(1, 1280 / Math.max(w, h));
+          rot = !rot;
+          if (rot) {
+            canvas.width = h * s; canvas.height = w * s;
+            ctx.save(); ctx.translate(canvas.width, 0); ctx.rotate(Math.PI / 2);
+            ctx.drawImage(video, 0, 0, w * s, h * s); ctx.restore();
+          } else {
+            canvas.width = w * s; canvas.height = h * s;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          }
           const Z = window.ZXing;
           const bmp = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
           try {
@@ -365,11 +391,12 @@
   // ---------- ustawienia ----------
   function openSettings() {
     $('mode').value = cfg.mode; $('dupes').checked = cfg.dupes; $('sound').checked = cfg.sound;
-    $('allowed').value = cfg.allowed; $('settings').classList.add('open');
+    $('allowed').value = cfg.allowed; $('debugOpt').checked = cfg.debug; $('settings').classList.add('open');
   }
   function closeSettings() {
     cfg.mode = $('mode').value; cfg.dupes = $('dupes').checked; cfg.sound = $('sound').checked;
-    cfg.allowed = $('allowed').value; save('qr_cfg', cfg);
+    cfg.allowed = $('allowed').value; cfg.debug = $('debugOpt').checked; save('qr_cfg', cfg);
+    if (!cfg.debug) $('debug').style.display = 'none';
     $('settings').classList.remove('open'); keepFocus();
   }
   $('openSettings').onclick = openSettings;
