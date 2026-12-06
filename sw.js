@@ -1,6 +1,5 @@
-const CACHE = 'qr-skaner-v1';
-const FILES = ['./', './index.html', './manifest.json', './icon.svg',
-  'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js'];
+const CACHE = 'qr-skaner-v2';
+const FILES = ['./', './index.html', './manifest.json', './icon.svg', './zxing.min.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

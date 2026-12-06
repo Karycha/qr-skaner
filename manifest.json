@@ -1,6 +1,6 @@
 {
-  "name": "QR Skaner",
-  "short_name": "QR Skaner",
+  "name": "Skaner kodów",
+  "short_name": "Skaner",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

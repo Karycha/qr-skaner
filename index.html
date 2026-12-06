@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#111418">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>QR Skaner</title>
+<title>Skaner kodów</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
@@ -42,7 +42,7 @@
   #video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
   #status.camera #video{display:block}
   #status.camera .frame{display:block}
-  .frame{display:none;position:absolute;width:62%;aspect-ratio:1;border:3px solid rgba(255,255,255,.85);
+  .frame{display:none;position:absolute;width:80%;aspect-ratio:1.6;border:3px solid rgba(255,255,255,.85);
     border-radius:18px;box-shadow:0 0 0 2000px rgba(0,0,0,.35)}
 
   .actions{display:flex;gap:10px;padding:12px}
@@ -83,7 +83,7 @@
 
 <header>
   <div>
-    <h1>QR Skaner</h1>
+    <h1>Skaner kodów</h1>
     <div class="counter" id="counter">0 zeskanowanych</div>
   </div>
   <button class="iconbtn" id="openSettings">⚙︎ Ustawienia</button>
@@ -94,11 +94,11 @@
   <div class="frame"></div>
   <div class="big" id="sIcon">▣</div>
   <div class="label" id="sLabel">GOTOWY</div>
-  <div class="hint" id="sHint">Naciśnij spust skanera w obudowie<br>albo włącz aparat</div>
+  <div class="hint" id="sHint">Naciśnij spust skanera w obudowie<br>QR i kody kreskowe</div>
 </div>
 
 <div class="actions">
-  <button class="primary" id="camBtn">📷 Aparat</button>
+  <button id="camBtn">📷 Aparat</button>
   <button id="manualBtn">⌨︎ Wpisz kod</button>
 </div>
 
@@ -138,7 +138,7 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<script src="zxing.min.js"></script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -154,7 +154,7 @@
 
   // ---------- wynik skanu ----------
   let resetTimer = null;
-  function show(type, code) {
+  function show(type, code, fmt) {
     const map = {
       ok:   { icon: '✓', label: 'OK',            hint: 'Kod poprawny' },
       bad:  { icon: '✕', label: 'BRAK NA LIŚCIE', hint: 'Kod nie jest dozwolony' },
@@ -169,7 +169,7 @@
     const c = document.createElement('div'); c.className = 'code'; c.textContent = code;
     sHint.after(c);
     statusEl.querySelectorAll('.code').forEach((el, i, all) => { if (i < all.length - 1) el.remove(); });
-    sHint.textContent = map.hint;
+    sHint.textContent = map.hint + (fmt ? ' · ' + fmt : '');
     feedback(type);
     clearTimeout(resetTimer);
     resetTimer = setTimeout(idle, 3000);
@@ -180,10 +180,25 @@
     statusEl.querySelectorAll('.code').forEach(el => el.remove());
     sIcon.textContent = camOn ? '' : '▣';
     sLabel.textContent = camOn ? '' : 'GOTOWY';
-    sHint.innerHTML = camOn ? '' : 'Naciśnij spust skanera w obudowie<br>albo włącz aparat';
+    sHint.innerHTML = camOn ? '' : 'Naciśnij spust skanera w obudowie<br>QR i kody kreskowe';
   }
 
-  function handleCode(raw) {
+  // typ kodu ze skanera w obudowie (on wysyła sam tekst, więc zgadujemy po wyglądzie)
+  function eanOk(d) {
+    const n = d.split('').map(Number), chk = n.pop();
+    const sum = n.reverse().reduce((a, x, i) => a + x * (i % 2 === 0 ? 3 : 1), 0);
+    return (10 - sum % 10) % 10 === chk;
+  }
+  function guessFormat(code) {
+    if (/^\d{13}$/.test(code) && eanOk(code)) return 'EAN-13';
+    if (/^\d{8}$/.test(code) && eanOk(code)) return 'EAN-8';
+    if (/^\d{12}$/.test(code) && eanOk(code)) return 'UPC-A';
+    if (/^\d{14}$/.test(code) && eanOk(code)) return 'ITF-14 / GTIN';
+    if (/^https?:\/\//i.test(code)) return 'QR (link)';
+    return '';
+  }
+
+  function handleCode(raw, fmt) {
     const code = String(raw).replace(/[\r\n\t]+/g, '').trim();
     if (!code) return;
     const allowed = cfg.allowed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -191,11 +206,12 @@
     let type = 'ok';
     if (cfg.mode === 'list' && !allowed.includes(code)) type = 'bad';
     else if (cfg.dupes && seen) type = 'warn';
-    history.unshift({ code, type, t: Date.now() });
+    fmt = fmt || guessFormat(code);
+    history.unshift({ code, type, fmt, t: Date.now() });
     if (history.length > 500) history.length = 500;
     save('qr_history', history);
     renderHistory();
-    show(type, code);
+    show(type, code, fmt);
   }
 
   // ---------- dźwięk / wibracja ----------
@@ -229,6 +245,7 @@
       const r = document.createElement('div'); r.className = 'row';
       const d = document.createElement('span'); d.className = 'dot'; d.style.background = col[h.type];
       const c = document.createElement('span'); c.className = 'c'; c.textContent = h.code;
+      if (h.fmt) { const f = document.createElement('small'); f.style.cssText = 'display:block;color:var(--mute);font-family:system-ui;font-size:11px'; f.textContent = h.fmt; c.append(f); }
       const t = document.createElement('span'); t.className = 't';
       t.textContent = new Date(h.t).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       r.append(d, c, t); box.append(r);
@@ -272,7 +289,7 @@
   keepFocus();
 
   // ---------- aparat ----------
-  let camOn = false, stream = null, detector = null, lastCam = { code: '', t: 0 };
+  let camOn = false, stream = null, detector = null, zx = null, lastCam = { code: '', t: 0 };
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
 
   async function startCam() {
@@ -283,8 +300,20 @@
       return;
     }
     video.srcObject = stream; await video.play();
+    detector = null;
     if ('BarcodeDetector' in window) {
-      try { detector = new BarcodeDetector({ formats: ['qr_code'] }); } catch { detector = null; }
+      try {
+        const fm = await BarcodeDetector.getSupportedFormats();
+        if (fm.length) detector = new BarcodeDetector({ formats: fm });
+      } catch { detector = null; }
+    }
+    if (!detector && window.ZXing && !zx) {
+      const Z = window.ZXing, hints = new Map();
+      const F = Z.BarcodeFormat;
+      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [F.QR_CODE, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E,
+        F.CODE_128, F.CODE_39, F.CODE_93, F.ITF, F.CODABAR, F.DATA_MATRIX, F.PDF_417, F.AZTEC]);
+      hints.set(Z.DecodeHintType.TRY_HARDER, true);
+      zx = new Z.MultiFormatReader(); zx.setHints(hints);
     }
     camOn = true; statusEl.classList.add('camera'); $('camBtn').textContent = '■ Zatrzymaj';
     idle(); loop();
@@ -296,27 +325,34 @@
   async function loop() {
     if (!camOn) return;
     if (video.readyState >= 2) {
-      let found = null;
+      let found = null, fmt = '';
       try {
         if (detector) {
           const r = await detector.detect(video);
-          if (r.length) found = r[0].rawValue;
-        } else if (window.jsQR) {
-          const w = video.videoWidth, h = video.videoHeight, s = Math.min(1, 640 / w);
+          if (r.length) { found = r[0].rawValue; fmt = fmtName(r[0].format); }
+        } else if (zx) {
+          const w = video.videoWidth, h = video.videoHeight, s = Math.min(1, 800 / w);
           canvas.width = w * s; canvas.height = h * s;
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const r = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
-          if (r) found = r.data;
+          const Z = window.ZXing;
+          const bmp = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+          try {
+            const r = zx.decodeWithState(bmp);
+            found = r.getText(); fmt = fmtName(Z.BarcodeFormat[r.getBarcodeFormat()]);
+          } catch {}
         }
       } catch {}
       // ten sam kod przed aparatem nie nabija się co klatkę
       if (found && !(found === lastCam.code && Date.now() - lastCam.t < 2500)) {
         lastCam = { code: found, t: Date.now() };
-        handleCode(found);
+        handleCode(found, fmt);
       } else if (found) lastCam.t = Date.now();
     }
-    requestAnimationFrame(loop);
+    if (detector) requestAnimationFrame(loop); else setTimeout(loop, 120);
+  }
+  function fmtName(f) {
+    return String(f || '').toUpperCase().replace(/_/g, '-').replace('QR-CODE', 'QR').replace('CODE-128', 'Code 128')
+      .replace('CODE-39', 'Code 39').replace('CODE-93', 'Code 93').replace('DATA-MATRIX', 'Data Matrix');
   }
   $('camBtn').onclick = () => camOn ? stopCam() : startCam();
 
@@ -344,8 +380,8 @@
   };
   $('exportBtn').onclick = () => {
     const names = { ok: 'OK', bad: 'BRAK NA LIŚCIE', warn: 'POWTÓRKA' };
-    const rows = [['kod', 'wynik', 'data']].concat(
-      history.map(h => [h.code, names[h.type], new Date(h.t).toLocaleString('pl-PL')]));
+    const rows = [['kod', 'typ', 'wynik', 'data']].concat(
+      history.map(h => [h.code, h.fmt || '', names[h.type], new Date(h.t).toLocaleString('pl-PL')]));
     const csv = rows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(';')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
