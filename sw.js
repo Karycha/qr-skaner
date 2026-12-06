@@ -1,4 +1,4 @@
-const CACHE = 'qr-skaner-v3';
+const CACHE = 'qr-skaner-v4';
 const FILES = ['./', './index.html', './manifest.json', './icon.svg', './zxing.min.js'];
 
 self.addEventListener('install', e => {
